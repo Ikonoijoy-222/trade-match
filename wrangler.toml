@@ -12,9 +12,9 @@ database_name = "trade-match"
 database_id = "f204e06d-4403-4db4-8dd6-61d941e34524"
 [vars]
 PUBLIC_ORIGIN = "https://trade-match.ikonoijoy222.workers.dev"
-X_CLIENT_ID = "Um1HSjRwQXhBUjd2SEVVS0gyaFU6MTpjaQ"
+X_CLIENT_ID = "UmlHSjRwQXhBUjd2SEVVS0gyaFU6MTpjaQ"
 OPERATOR_CONTACT = "takanashikey@gmail.com"
 # Set to yes only after completing the launch checklist.
-OPEN_REGISTRATION = "no"
+OPEN_REGISTRATION = "yes"
 [triggers]
 crons = ["17 3 * * *"]
