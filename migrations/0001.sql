@@ -1,0 +1,16 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE users(id TEXT PRIMARY KEY, x_id TEXT NOT NULL UNIQUE, handle TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '交換ユーザー', consent INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+CREATE TABLE sessions(hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+CREATE TABLE oauth(state TEXT PRIMARY KEY, verifier TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE rules(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, give_json TEXT NOT NULL, want_json TEXT NOT NULL, mode TEXT NOT NULL, methods_json TEXT NOT NULL, offer_sig TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX rules_owner ON rules(owner,active); CREATE INDEX rules_offer ON rules(offer_sig,active,expires);
+CREATE TABLE wants(rule_id TEXT NOT NULL REFERENCES rules(id) ON DELETE CASCADE, sig TEXT NOT NULL, PRIMARY KEY(rule_id,sig)); CREATE INDEX wants_sig ON wants(sig,rule_id);
+CREATE TABLE requests(id TEXT PRIMARY KEY, sender TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, receiver TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, a TEXT NOT NULL REFERENCES rules(id) ON DELETE CASCADE, b TEXT NOT NULL REFERENCES rules(id) ON DELETE CASCADE, give_json TEXT NOT NULL, take_json TEXT NOT NULL, methods_json TEXT NOT NULL, pair_key TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created INTEGER NOT NULL, expires INTEGER NOT NULL, accepted INTEGER);
+CREATE UNIQUE INDEX request_pair ON requests(pair_key) WHERE status IN ('pending','accepted'); CREATE INDEX req_sender ON requests(sender,created); CREATE INDEX req_receiver ON requests(receiver,created); CREATE INDEX req_a ON requests(a,status); CREATE INDEX req_b ON requests(b,status);
+CREATE TABLE blocks(owner TEXT REFERENCES users(id) ON DELETE CASCADE, target TEXT REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(owner,target));
+CREATE TABLE reports(id TEXT PRIMARY KEY, reporter TEXT REFERENCES users(id) ON DELETE SET NULL, target TEXT REFERENCES users(id) ON DELETE SET NULL, reason TEXT NOT NULL, created INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE limits(k TEXT PRIMARY KEY, n INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE TRIGGER stop_rule AFTER UPDATE OF active ON rules WHEN NEW.active=0 BEGIN UPDATE requests SET status='expired' WHERE status='pending' AND (a=NEW.id OR b=NEW.id); END;
+CREATE TRIGGER stop_user AFTER UPDATE OF consent,handle,banned ON users WHEN NEW.consent=0 OR NEW.handle<>OLD.handle OR NEW.banned=1 BEGIN UPDATE requests SET status='cancelled' WHERE status IN ('pending','accepted') AND (sender=NEW.id OR receiver=NEW.id); END;
+CREATE TRIGGER stop_block AFTER INSERT ON blocks BEGIN UPDATE requests SET status='cancelled' WHERE status IN ('pending','accepted') AND ((sender=NEW.owner AND receiver=NEW.target) OR (sender=NEW.target AND receiver=NEW.owner)); END;
+CREATE TRIGGER lock_match AFTER UPDATE OF status ON requests WHEN NEW.status='accepted' AND OLD.status='pending' BEGIN UPDATE rules SET active=0 WHERE id IN (NEW.a,NEW.b); END;
