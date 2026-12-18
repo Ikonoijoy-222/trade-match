@@ -1,6 +1,6 @@
 // Fixed contact-sheet layouts; pagination happens after filtering, not before.
 export function photoLayout(category){
- return category==='mini-photo'?{columns:10,pageSize:70}:{columns:9,pageSize:36};
+ return category==='mini-photo'?{columns:12,pageSize:84}:{columns:9,pageSize:36};
 }
 export function photoPage(items,category,{query='',variant='all',page=0,revealId=''}={}){
  const {columns,pageSize}=photoLayout(category);

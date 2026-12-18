@@ -164,13 +164,15 @@ test('Ver.2.0 UI：相互一致と求一致の区分、推しメン・別募集�
  }finally{t.mock.timers.runAll();for(const [k,v] of Object.entries(original)){if(v===undefined)delete globalThis[k];else globalThis[k]=v}}
 });
 
-test('Ver.2.1 UI：10列70枚の写真一覧、ページをまたぐ複数選択・絞り込み・拡大（DOMモック）',async t=>{
+test('Ver.2.1 UI：12列84枚の写真一覧、ページをまたぐ複数選択・絞り込み・拡大（DOMモック）',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});
  const {readFileSync}=await import('node:fs');
  const original={fetch:globalThis.fetch,document:globalThis.document,confirm:globalThis.confirm};
  const data=JSON.parse(readFileSync(new URL('../public/extra-catalog.json',import.meta.url),'utf8'));
  const series=data.series.find(s=>s.category==='mini-photo'&&s.group==='≒JOY'&&s.items.length===75);
  assert(series);
+ const extended={...series,id:series.id+'-test',name:series.name+'（90枚テスト）',items:[...series.items,...Array.from({length:15},(_,i)=>({...series.items[i],id:'test-item-'+i}))]};
+ data.series.push(extended);
  const els=new Map(),handlers=new Map();let photoButtons=[],zoomed=false;
  const elem=id=>{
   if(!els.has(id)){
@@ -199,13 +201,14 @@ test('Ver.2.1 UI：10列70枚の写真一覧、ページをまたぐ複数選択
   elem('card-group').value=series.group;elem('catalog-select').value=series.id;elem('card-mode').value='any';
   elem('card-series').value=series.name;elem('card-side').value='give';elem('card-qty').value='1';
   change('catalog-select');
-  assert.match(elem('app').innerHTML,/photo-grid--10/);assert.equal(shown().length,70);
+  assert.match(elem('app').innerHTML,/photo-grid--12/);assert.equal(shown().length,75);assert.equal(elem('photo-page-buttons-top').hidden,true);
+  elem('catalog-select').value=extended.id;change('catalog-select');assert.equal(shown().length,84);
   await click({action:'photo-multi-toggle'});
   const selected=shown()[0].dataset.item;await click({action:'choose-photo',item:selected});assert.equal(shown()[0].pressed,true);
-  await click({action:'photo-next'});assert.equal(shown().length,5);assert.match(elem('photo-status-top').textContent,/71–75 \/ 75枚/);
+  await click({action:'photo-next'});assert.equal(shown().length,6);assert.match(elem('photo-status-top').textContent,/85–90 \/ 90枚/);
   await click({action:'choose-photo',item:shown()[0].dataset.item});assert.match(elem('photo-multi-count').textContent,/2種類/);
-  await click({action:'photo-prev'});assert.equal(shown().length,70);assert.equal(shown()[0].dataset.item,selected);assert.equal(shown()[0].pressed,true);
-  elem('variant-filter').value='rare';change('variant-filter');assert(shown().every(b=>b.dataset.variant==='rare'));assert(shown().length<70);
+  await click({action:'photo-prev'});assert.equal(shown().length,84);assert.equal(shown()[0].dataset.item,selected);assert.equal(shown()[0].pressed,true);
+  elem('variant-filter').value='rare';change('variant-filter');assert(shown().every(b=>b.dataset.variant==='rare'));assert(shown().length<84);
   await click({action:'photo-zoom'});assert(zoomed);assert.equal(elem('photo-zoom').textContent,'全体表示');await click({action:'photo-zoom'});assert(!zoomed);
  }finally{t.mock.timers.runAll();for(const [k,v] of Object.entries(original)){if(v===undefined)delete globalThis[k];else globalThis[k]=v}}
 });
