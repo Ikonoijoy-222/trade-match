@@ -1,3 +1,4 @@
+import {RAFFLE_SERIES} from '../public/raffle-catalog.js';
 import {validateRule,signature,wantEntries,wantSigs,match,common,text,norm,methodKey,cardKey,CATEGORIES,categoryOf,satisfies,priorityOf,GROUPS} from './match.js';
 import {adminAllowed,eventInput,eventView,eventMethod,jstToday,usableMethods} from './events.js';
 import {pushConfig,subscriptionInput,validatedEndpoint,sendPush} from './push.js';
@@ -5,7 +6,7 @@ const DAY=86400000, uuid=()=>crypto.randomUUID(), now=()=>Date.now();
 const b64=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const random=()=>b64(crypto.getRandomValues(new Uint8Array(32)));
 const hash=async s=>b64(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))));
-const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://my-ideals-ikonoijoy-prod.chocomonaka.dev; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
+const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://my-ideals-ikonoijoy-prod.chocomonaka.dev https://s.butterfly.fan; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
 const json=(v,status=200,extra={})=>new Response(JSON.stringify(v),{status,headers:{...headers,'Content-Type':'application/json; charset=utf-8',...extra}});
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status})};
 const cookie=(name,val,age)=>`${name}=${val}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
@@ -21,10 +22,18 @@ async function body(req){if(!req.headers.get('content-type')?.startsWith('applic
 async function rate(db,k,max,window=60000){let t=now(),r=await one(db,`INSERT INTO limits(k,n,expires) VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET n=CASE WHEN expires<=? THEN 1 ELSE n+1 END,expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END RETURNING n`,k,t+window,t,t);if(r.n>max)fail(429,'操作が多すぎます。時間をおいて再試行してください。')}
 async function session(req,db){let t=getCookie(req,'__Host-pm');if(!/^[\w-]{43}$/.test(t))return null;return one(db,'SELECT u.id,u.x_id,u.nickname,u.handle,u.consent,u.banned,u.last_seen,u.activity_day,u.favorites_json FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.expires>?',await hash(t),now())}
 const ready=e=>e.OPEN_REGISTRATION==='yes'&&e.X_CLIENT_ID&&!e.X_CLIENT_ID.startsWith('REPLACE')&&!!e.X_CLIENT_SECRET&&!!e.OPERATOR_CONTACT;
-async function login(req,e){if(!ready(e))fail(503,'現在、登録受付を停止しています。');const db=e.DB;await rate(db,'oauth:'+await hash(req.headers.get('CF-Connecting-IP')||'unknown'),15,600000);const state=random(),verifier=random();await run(db,'INSERT INTO oauth VALUES(?,?,?)',state,verifier,now()+600000);const q=new URLSearchParams({response_type:'code',client_id:e.X_CLIENT_ID,redirect_uri:e.PUBLIC_ORIGIN+'/auth/callback',scope:'tweet.read users.read',state,code_challenge:await hash(verifier),code_challenge_method:'S256'});return redirect('https://x.com/i/oauth2/authorize?'+q,[cookie('__Host-pmstate',state,600)]);}
+async function login(req,e){if(!ready(e))fail(503,'現在、登録受付を停止しています。');const db=e.DB;await rate(db,'oauth:'+await hash(req.headers.get('CF-Connecting-IP')||'unknown'),15,600000);const state=random(),verifier=random();await run(db,'INSERT INTO oauth VALUES(?,?,?)',state,verifier,now()+600000);const q=new URLSearchParams({response_type:'code',client_id:e.X_CLIENT_ID,redirect_uri:e.PUBLIC_ORIGIN+'/auth/callback',scope:'users.read',state,code_challenge:await hash(verifier),code_challenge_method:'S256'});return redirect('https://x.com/i/oauth2/authorize?'+q,[cookie('__Host-pmstate',state,600)]);}
 async function callback(req,e,u){if(!ready(e))fail(503,'現在、登録受付を停止しています。');let state=u.searchParams.get('state'),code=u.searchParams.get('code');if(!state||state!==getCookie(req,'__Host-pmstate')||!code)fail(400,'認証をやり直してください。');let r=await one(e.DB,'DELETE FROM oauth WHERE state=? AND expires>? RETURNING verifier',state,now());if(!r)fail(400,'認証の有効期限が切れました。');let token=await fetch('https://api.x.com/2/oauth2/token',{method:'POST',headers:{Authorization:'Basic '+btoa(e.X_CLIENT_ID+':'+e.X_CLIENT_SECRET),'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({code,grant_type:'authorization_code',redirect_uri:e.PUBLIC_ORIGIN+'/auth/callback',code_verifier:r.verifier})});if(!token.ok)fail(502,'X認証に失敗しました。設定またはAPI利用状況を確認してください。');let {access_token}=await token.json();if(!access_token)fail(502,'X認証に失敗しました。');let resp=await fetch('https://api.x.com/2/users/me',{headers:{Authorization:'Bearer '+access_token}});if(!resp.ok)fail(502,'Xアカウント情報を確認できませんでした。');let {data}=await resp.json();if(!data||!/^\d{1,30}$/.test(data.id)||!/^[A-Za-z0-9_]{1,15}$/.test(data.username))fail(502,'Xアカウント情報が無効です。');let user=await one(e.DB,`INSERT INTO users(id,x_id,handle,created) VALUES(?,?,?,?) ON CONFLICT(x_id) DO UPDATE SET handle=excluded.handle RETURNING id,banned`,uuid(),data.id,data.username,now());if(user.banned)fail(403,'利用が停止されています。');let sid=random();await run(e.DB,'INSERT INTO sessions VALUES(?,?,?)',await hash(sid),user.id,now()+14*DAY);return redirect('/',[cookie('__Host-pm',sid,14*86400),cookie('__Host-pmstate','',0)]);}
 async function catalogData(e){let response=await e.ASSETS.fetch(new Request(e.PUBLIC_ORIGIN+'/catalog.json'));if(!response.ok)fail(503,'衣装データベースが読み込めません。');let data=await response.json();if(!Array.isArray(data.series))fail(503,'衣装データベースの形式を確認してください。');return data}
-async function canonicalCatalog(e,r,data){if(categoryOf(r.give[0])!=='photo'){
+async function canonicalCatalog(e,r,data){if(categoryOf(r.give[0])==='other'){
+ for(const c of [...r.give,...r.want]){
+  const series=RAFFLE_SERIES.find(s=>s.id===c.seriesId&&s.group===c.group);
+  const item=series?.items.find(i=>i.id===c.itemId);
+  if(!item||c.edition!=='通常')fail(400,'ラッフルくじ・賞・メンバーの組み合わせを確認してください。');
+  c.series=series.name;c.member=item.name;c.type='その他';
+ }
+ try{return validateRule(r)}catch(err){fail(400,err.message)}
+ }if(categoryOf(r.give[0])!=='photo'){
  const items=[...r.give,...r.want].filter(c=>c.itemId);
  if(!items.length)return r; // preserve legacy manually entered offers
  const res=await e.ASSETS.fetch(new Request(e.PUBLIC_ORIGIN+'/extra-catalog.json'));
@@ -114,18 +123,35 @@ async function sendFeedback(req,e,user,t){
  await run(e.DB,'INSERT INTO feedback(id,owner,category,message,created) VALUES(?,?,?,?,?)',uuid(),user.id,d.category,message,t);
  return json({ok:true});
 }
+async function readFeedback(db,user,u){
+ const offset=Number(u.searchParams.get('offset')||0),scope=u.searchParams.get('scope')||'mine';
+ if(!Number.isSafeInteger(offset)||offset<0||offset>5000||!['mine','public'].includes(scope))fail(400,'表示条件を確認してください。');
+ // Public responses contain neither the original message nor the author's identifiers.
+ const mine=scope==='mine';
+ const list=await rows(db,mine?
+  'SELECT id,category,message,created,answer,answer_scope AS answerScope,answered_at AS answeredAt,resolved FROM feedback WHERE owner=? ORDER BY created DESC,id DESC LIMIT 31 OFFSET ?':
+  "SELECT category,answer,answered_at AS answeredAt FROM feedback WHERE answer_scope='public' AND answer IS NOT NULL ORDER BY answered_at DESC,id DESC LIMIT 31 OFFSET ?",...(mine?[user.id]:[]),offset);
+ return json({items:list.slice(0,30),more:list.length>30,next:offset+30});
+}
 async function manageFeedback(req,e,user,path,method,t,u){
  if(!adminAllowed(user,e))fail(403,'管理者のみ利用できます。');
  const db=e.DB;
  if(path==='/api/admin/feedback'&&method==='GET'){
   await rate(db,'admin-feedback:'+user.id,20);
   const offset=Number(u.searchParams.get('offset')||0),filter=u.searchParams.get('filter')||'open';
-  if(!Number.isSafeInteger(offset)||offset<0||offset>1000000||!['open','all'].includes(filter))fail(400,'表示条件を確認してください。');
-  const list=await rows(db,`SELECT f.id,f.category,f.message,f.created,f.resolved,
+  if(!Number.isSafeInteger(offset)||offset<0||offset>1000000||!['open','all','resolved'].includes(filter))fail(400,'表示条件を確認してください。');
+  const list=await rows(db,`SELECT f.id,f.category,f.message,f.created,f.resolved,f.answer,f.answer_scope AS answerScope,f.answered_at AS answeredAt,
    (SELECT COUNT(*) FROM feedback_reveals a WHERE a.feedback_id=f.id) AS revealCount
-   FROM feedback f WHERE (?='all' OR f.resolved=0) ORDER BY f.created DESC,f.id DESC LIMIT 51 OFFSET ?`,filter,offset);
+   FROM feedback f WHERE (?='all' OR f.resolved=CASE WHEN ?='resolved' THEN 1 ELSE 0 END) ORDER BY f.created DESC,f.id DESC LIMIT 51 OFFSET ?`,filter,filter,offset);
   const counts=await one(db,'SELECT COUNT(*) AS total,COUNT(CASE WHEN resolved=0 THEN 1 END) AS unresolved FROM feedback');
   return json({items:list.slice(0,50),more:list.length>50,offset,counts});
+ }
+ if(path==='/api/admin/feedback/reply'&&method==='POST'){
+  const d=await body(req);
+  if(!d||typeof d.id!=='string'||!['public','private'].includes(d.scope))fail(400,'公開範囲を選択してください。');
+  const answer=feedbackText(d.answer,1000);
+  if(!changed(await run(db,"UPDATE feedback SET answer=?,answer_scope=?,answered_at=?,resolved=1 WHERE id=? AND (?='public' OR owner IS NOT NULL)",answer,d.scope,t,d.id,d.scope)))fail(404,'意見が見つかりません。または投稿者が退会済みです。');
+  return json({ok:true});
  }
  if(path==='/api/admin/feedback/status'&&method==='POST'){
   const d=await body(req);
@@ -188,6 +214,7 @@ async function publishRules(req,e,user,t,bulk=false){
  const db=e.DB,d=await body(req);
  if(!user.consent)fail(400,'設定から連絡先公開への同意を行ってください。');
  let r;try{r=validateRule(d)}catch(err){fail(400,err.message)}
+ if(['mini-photo','id-photo'].includes(categoryOf(r.give[0]))&&[...r.give,...r.want].some(c=>c.edition!=='通常'))fail(400,'ミニフォト・ID PHOTOは通常のみ新規登録できます。');
  r=await canonicalCatalog(e,r);
  if(bulk&&d.editId)fail(400,'一括登録では編集できません。');
  const old=d.editId?await one(db,'SELECT id,methods_json FROM rules WHERE id=? AND owner=? AND active=1 AND expires>?',String(d.editId),user.id,t):null;
@@ -230,7 +257,8 @@ async function manageInventory(req,e,user,path,method,t){
   const d=await body(req);
   if(!Array.isArray(d?.cards)||!d.cards.length||d.cards.length>20)fail(400,'1回に1〜20種類の在庫を登録できます。');
   let r;try{r=validateRule({give:d.cards,want:[{...d.cards[0],qty:1}],mode:'any',methods:[{kind:'post'}]})}catch(err){fail(400,err.message)}
-  r=await canonicalCatalog(e,r);
+  if(['mini-photo','id-photo'].includes(categoryOf(r.give[0]))&&[...r.give,...r.want].some(c=>c.edition!=='通常'))fail(400,'ミニフォト・ID PHOTOは通常のみ新規登録できます。');
+ r=await canonicalCatalog(e,r);
   await expireOwn(db,user,t);
   await run(db,`INSERT INTO inventory(owner,card_key,card_json,qty) SELECT ?,json_extract(j.value,'$.key'),json_extract(j.value,'$.card'),json_extract(j.value,'$.qty') FROM json_each(?) j WHERE 1
    ON CONFLICT(owner,card_key) DO UPDATE SET card_json=excluded.card_json,qty=excluded.qty`,user.id,JSON.stringify(stockRows(r.give)));
@@ -247,7 +275,7 @@ const categorySQL=alias=>`COALESCE(json_extract(${alias}.give_json,'$[0].categor
 async function eventSummary(db,t,category){
  return (await rows(db,`SELECT e.id,e.group_name,e.name,e.venue,e.event_date,e.active,
   COUNT(DISTINCT r.id) AS ruleCount,COUNT(DISTINCT r.owner) AS userCount
-  FROM events e LEFT JOIN rules r ON r.active=1 AND r.expires>? AND (? IS NULL OR ${categorySQL('r')}=?) AND EXISTS(SELECT 1 FROM json_each(r.methods_json) m WHERE json_extract(m.value,'$.eventId')=e.id)
+  FROM events e LEFT JOIN rule_events re ON re.event_id=e.id LEFT JOIN rules r ON r.id=re.rule_id AND r.active=1 AND r.expires>? AND (? IS NULL OR ${categorySQL('r')}=?)
   AND EXISTS(SELECT 1 FROM users u WHERE u.id=r.owner AND u.consent=1 AND u.banned=0)
   WHERE e.active=1 AND e.event_date>=? GROUP BY e.id ORDER BY e.event_date,e.group_name,e.name,e.venue`,t,category,category,jstToday(t))).map(r=>({...eventView(r),ruleCount:r.ruleCount,userCount:r.userCount}));
 }
@@ -353,12 +381,55 @@ async function addSuggestions(db,user,results,available,t,category){
   return m;
  });
 }
-async function targetFor(db,user,d){if(d.request){let r=await one(db,'SELECT sender,receiver FROM requests WHERE id=? AND (sender=? OR receiver=?)',String(d.request),user.id,user.id);return r&&(r.sender===user.id?r.receiver:r.sender)}if(d.rule&&d.ownRule){const result=await candidateByIds(db,user,{a:d.ownRule,b:d.rule,eventId:d.eventId,consultation:d.consultation});return result?.r.owner||null}return null;}
-async function api(req,e,u){let db=e.DB,path=u.pathname,method=req.method,t=now();if(path==='/api/config'&&method==='GET')return json({open:!!ready(e),contact:e.OPERATOR_CONTACT||'',ads:false,inventoryPage:e.INVENTORY_PAGE==='yes'});let user=await session(req,db);if(path==='/api/me'&&method==='GET'){if(ready(e))await trackActivity(db,user,t);return json({user:user&&!user.banned?{id:user.id,nickname:user.nickname,handle:user.handle,consent:!!user.consent,admin:adminAllowed(user,e),favorites:JSON.parse(user.favorites_json||'[]')}:null});}if(!user||user.banned)fail(401,'ログインしてください。');if(!ready(e)&&path!='/api/logout'&&path!='/api/account/delete')fail(503,'現在、サービスを停止しています。');if(method!=='GET'){if(req.headers.get('Origin')!==e.PUBLIC_ORIGIN)fail(403,'不正なリクエストです。');await rate(db,'write:'+user.id,45);}else if(path==='/api/matches')await rate(db,'match:'+user.id,20);
+// Member-only search uses indexed member keys; free search returns published rule data only.
+async function browseCandidate(db,user,u,t){
+ const rule=u.searchParams.get('rule')||'',eventId=u.searchParams.get('event')||'';
+ if(!user.consent||!rule||rule.length>100)fail(400,'募集を確認してください。');
+ const available=await eventMap(db,t);
+ if(eventId&&!available.has(eventId))fail(409,'イベントが終了しました。');
+ const filter=eventId?" AND EXISTS(SELECT 1 FROM rule_events re WHERE re.rule_id=a.id AND re.event_id=?) AND EXISTS(SELECT 1 FROM rule_events re WHERE re.rule_id=b.id AND re.event_id=?)":'';
+ const rs=await rows(db,candidateSQL+' AND b.id=?'+filter+` AND NOT EXISTS(SELECT 1 FROM requests q WHERE q.pair_key=CASE WHEN a.id<b.id THEN a.id||':'||b.id ELSE b.id||':'||a.id END AND q.status IN ('pending','accepted','declined') AND q.expires>?) GROUP BY a.id,b.id ORDER BY mutual DESC,MAX(wi.priority) DESC,a.id LIMIT 10`,user.id,t,t,rule,...(eventId?[eventId,eventId]:[]),t);
+ const list=rs.map(r=>({r,m:candidate(r,available,t,eventId)})).filter(x=>x.m);
+ return json({match:list.length?list[0].m:null});
+}
+async function browseRules(db,user,u,t){
+ const category=categoryFilter(u)||'photo',eventId=u.searchParams.get('event')||'',
+ mode=u.searchParams.get('mode')||'all',sort=u.searchParams.get('sort')||'fit',offset=Number(u.searchParams.get('offset')||0);
+ if(!['all','member'].includes(mode)||!['fit','recent','popular'].includes(sort)||!Number.isSafeInteger(offset)||offset<0||offset>5000)fail(400,'検索条件を確認してください。');
+ const available=await eventMap(db,t);
+ if(eventId&&!available.has(eventId))fail(409,'イベントが終了または掲載停止されました。');
+ if(!user.consent)return json({items:[],more:false,next:0});
+ const sql=`WITH my AS (
+  SELECT DISTINCT m.group_name,m.member FROM rules a JOIN rule_members m ON m.rule_id=a.id AND m.side='want'
+  WHERE a.owner=? AND a.active=1 AND a.expires>? AND m.category=?
+ ), hits AS (
+  SELECT m.rule_id,COUNT(*) AS fit FROM my JOIN rule_members m ON m.side='give' AND m.category=? AND m.group_name=my.group_name AND m.member=my.member GROUP BY m.rule_id
+ ), owned AS (
+  SELECT DISTINCT s.card_key FROM rules a JOIN rule_stock s ON s.rule_id=a.id WHERE a.owner=? AND a.active=1 AND a.expires>? AND ${categorySQL('a')}=?
+ ), offer_hits AS (
+  SELECT w.rule_id,COUNT(*) AS compatible FROM owned JOIN want_items w ON w.card_key=owned.card_key GROUP BY w.rule_id
+ ), eligible AS (
+  SELECT r.id,r.created,COALESCE(h.fit,0) AS fit,COALESCE(o.compatible,0) AS compatible,
+  ${sort==='popular'?"(SELECT COUNT(*) FROM requests q WHERE q.b=r.id AND q.status IN ('pending','accepted') AND q.expires>?)":'0'} AS popularity
+  FROM ${eventId?'rule_events re JOIN rules r ON r.id=re.rule_id':'rules r'} ${mode==='member'?'JOIN':'LEFT JOIN'} hits h ON h.rule_id=r.id LEFT JOIN offer_hits o ON o.rule_id=r.id JOIN users v ON v.id=r.owner
+  WHERE ${categorySQL('r')}=? AND r.active=1 AND r.owner<>? AND r.expires>? AND v.consent=1 AND v.banned=0
+  AND ${blockSQL('r.owner','?')} AND EXISTS(SELECT 1 FROM json_each(r.methods_json) m WHERE ${availableMethodSQL})
+  ${eventId?'AND re.event_id=?':''}
+  ORDER BY ${sort==='popular'?'popularity DESC,':sort==='fit'?'compatible DESC,fit DESC,':''} r.created DESC,r.id DESC LIMIT 31 OFFSET ?
+ )
+ SELECT r.*,v.nickname,x.fit,x.compatible,x.popularity FROM eligible x JOIN rules r ON r.id=x.id JOIN users v ON v.id=r.owner
+ ORDER BY ${sort==='popular'?'x.popularity DESC,':sort==='fit'?'x.compatible DESC,x.fit DESC,':''} x.created DESC,x.id DESC`;
+ const args=[user.id,t,category,category,user.id,t,category,...(sort==='popular'?[t]:[]),category,user.id,t,user.id,user.id,...(eventId?[eventId]:[]),offset];
+ const data=await rows(db,sql,...args);
+ return json({items:data.slice(0,30).map(r=>{const d=decode(r);return {id:d.id,nickname:r.nickname,give:d.give,want:d.want,mode:d.mode,wantCount:d.wantCount,methods:usableMethods(d.methods,available,t).filter(m=>!eventId||m.eventId===eventId),created:r.created,fit:r.fit,compatible:r.compatible,...(sort==='popular'?{applications:r.popularity}:{})}}),more:data.length>30,next:offset+30});
+}
+async function targetFor(db,user,d){if(d.browseRule&&typeof d.browseRule==='string'&&user.consent){const r=await one(db,`SELECT r.owner FROM rules r JOIN users u ON u.id=r.owner WHERE r.id=? AND r.active=1 AND r.expires>? AND u.consent=1 AND u.banned=0 AND r.owner<>? AND ${blockSQL('r.owner','?')} AND EXISTS(SELECT 1 FROM json_each(r.methods_json) m WHERE ${availableMethodSQL})`,d.browseRule,now(),user.id,user.id,user.id);return r?.owner||null}if(d.request){let r=await one(db,'SELECT sender,receiver FROM requests WHERE id=? AND (sender=? OR receiver=?)',String(d.request),user.id,user.id);return r&&(r.sender===user.id?r.receiver:r.sender)}if(d.rule&&d.ownRule){const result=await candidateByIds(db,user,{a:d.ownRule,b:d.rule,eventId:d.eventId,consultation:d.consultation});return result?.r.owner||null}return null;}
+async function api(req,e,u){let db=e.DB,path=u.pathname,method=req.method,t=now();if(path==='/api/config'&&method==='GET')return json({open:!!ready(e),contact:e.OPERATOR_CONTACT||'',ads:false,inventoryPage:e.INVENTORY_PAGE==='yes'});let user=await session(req,db);if(path==='/api/me'&&method==='GET'){if(ready(e))await trackActivity(db,user,t);return json({user:user&&!user.banned?{id:user.id,nickname:user.nickname,handle:user.handle,consent:!!user.consent,admin:adminAllowed(user,e),favorites:JSON.parse(user.favorites_json||'[]')}:null});}if(!user||user.banned)fail(401,'ログインしてください。');if(!ready(e)&&path!='/api/logout'&&path!='/api/account/delete')fail(503,'現在、サービスを停止しています。');if(method!=='GET'){if(req.headers.get('Origin')!==e.PUBLIC_ORIGIN)fail(403,'不正なリクエストです。');await rate(db,'write:'+user.id,45);}else if(path==='/api/matches'||path.startsWith('/api/browse'))await rate(db,path+':'+user.id,20);
 if(path.startsWith('/api/admin/')&&!adminAllowed(user,e))fail(403,'管理者のみ利用できます。');
 if(ready(e)&&path!=='/api/logout'&&path!=='/api/account/delete')await trackActivity(db,user,t);
 if(path==='/api/admin/stats')return manageStats(e,user,method,t);
 if(path==='/api/admin/feedback'||path.startsWith('/api/admin/feedback/'))return manageFeedback(req,e,user,path,method,t,u);
+if(path==='/api/feedback'&&method==='GET')return readFeedback(db,user,u);
 if(path==='/api/feedback'&&method==='POST')return sendFeedback(req,e,user,t);
 if(path.startsWith('/api/admin/'))return manageEvents(req,e,user,path,method,t);
 if(path.startsWith('/api/notifications')||path.startsWith('/api/push/'))return notificationApi(req,e,user,path,method,t);
@@ -367,12 +438,14 @@ if(path==='/api/events/summary'&&method==='GET')return json({events:await eventS
 if(path==='/api/events'&&method==='GET')return json({events:await availableEvents(db,t),today:jstToday(t)});
 if(path==='/api/logout'&&method==='POST'){await run(db,'DELETE FROM sessions WHERE hash=?',await hash(getCookie(req,'__Host-pm')));return json({ok:true},200,{'Set-Cookie':cookie('__Host-pm','',0)})}
 if(path==='/api/account/delete'&&method==='POST'){let d=await body(req);if(d.confirm!=='DELETE')fail(400,'確認が必要です。');await run(db,'DELETE FROM users WHERE id=?',user.id);return json({ok:true},200,{'Set-Cookie':cookie('__Host-pm','',0)})}
-const favoriteMembers={'＝LOVE':['大谷映美里','大場花菜','音嶋莉沙','齋藤樹愛羅','佐々木舞香','髙松瞳','瀧脇笙古','野口衣織','諸橋沙夏','山本杏奈'],'≠ME':['尾木波菜','落合希来里','蟹沢萌子','河口夏音','川中子奈月心','櫻井もも','菅波美玲','鈴木瞳美','谷崎早耶','冨田菜々風','永田詩央里','本田珠由記'],'≒JOY':['逢田珠里依','天野香乃愛','市原愛弓','江角怜音','大信田美月','大西葵','小澤愛実','髙橋舞','藤沢莉子','村山結香','山田杏佳','山野愛月']};
+const favoriteMembers={'＝LOVE':['大谷映美里','大場花菜','音嶋莉沙','齋藤樹愛羅','佐々木舞香','髙松瞳','瀧脇笙古','野口衣織','諸橋沙夏','山本杏奈','齊藤なぎさ','佐竹のん乃'],'≠ME':['尾木波菜','落合希来里','蟹沢萌子','河口夏音','川中子奈月心','櫻井もも','菅波美玲','鈴木瞳美','谷崎早耶','冨田菜々風','永田詩央里','本田珠由記','吉野心春','林澪花','宮野陽菜'],'≒JOY':['逢田珠里依','天野香乃愛','市原愛弓','江角怜音','大信田美月','大西葵','小澤愛実','髙橋舞','藤沢莉子','村山結香','山田杏佳','山野愛月']};
 if(path==='/api/profile'&&method==='POST'){let d=await body(req),n;try{n=text(d.nickname,24)}catch(e){fail(400,e.message)}if(/[@＠]|https?:|\bwww\.|\d{7,}/i.test(n))fail(400,'連絡先やURLはニックネームに入力できません。');if(typeof d.consent!=='boolean')fail(400,'同意欄を確認してください。');let favorites=JSON.parse(user.favorites_json||'[]');if(d.favorites!==undefined){if(!Array.isArray(d.favorites)||d.favorites.length>20||d.favorites.some(f=>!f||!GROUPS.includes(f.group)||!favoriteMembers[f.group].includes(f.member)))fail(400,'推しメン設定を確認してください。');favorites=[...new Map(d.favorites.map(f=>[f.group+'|'+f.member,{group:f.group,member:f.member}])).values()];}await run(db,'UPDATE users SET nickname=?,consent=?,favorites_json=? WHERE id=?',n,+d.consent,JSON.stringify(favorites),user.id);return json({ok:true})}
 if(path==='/api/rules'&&method==='GET')return json({rules:(await rows(db,'SELECT * FROM rules WHERE owner=? AND active=1 AND expires>? ORDER BY created DESC LIMIT 50',user.id,t)).map(decode)});
 if(path==='/api/rules'&&method==='POST')return publishRules(req,e,user,t);
 if(path==='/api/rules/bulk'&&method==='POST')return publishRules(req,e,user,t,true);
 if(path==='/api/rules/delete'&&method==='POST'){let d=await body(req);if(!changed(await run(db,'UPDATE rules SET active=0 WHERE id=? AND owner=? AND active=1',String(d.id),user.id)))fail(404,'募集が見つかりません。');return json({ok:true})}
+if(path==='/api/browse/candidate'&&method==='GET')return browseCandidate(db,user,u,t);
+if(path==='/api/browse'&&method==='GET')return browseRules(db,user,u,t);
 if(path==='/api/matches'&&method==='GET'){
  if(!user.consent)return json({matches:[],more:false});
  let offset=Math.max(0,Math.min(5000,Number(u.searchParams.get('offset'))||0));
@@ -382,10 +455,10 @@ if(path==='/api/matches'&&method==='GET'){
  const eventFilter=eventId?` AND EXISTS(SELECT 1 FROM json_each(a.methods_json) m WHERE json_extract(m.value,'$.eventId')=?) AND EXISTS(SELECT 1 FROM json_each(b.methods_json) m WHERE json_extract(m.value,'$.eventId')=?)`:'';
  const scope=u.searchParams.get('scope')||(eventId?'all':'mutual');
  if(!['all','mutual','oneway'].includes(scope))fail(400,'検索条件が無効です。');
- const split=scope==='all'&&u.searchParams.get('split')==='1',limit=split?50:100;
+ const limit=30;
  const query=async kind=>{const scopeSQL=kind==='mutual'?` AND ${mutualSQL}`:kind==='oneway'?` AND NOT ${mutualSQL}`:'';
  return rows(db,candidateSQL+scopeSQL+eventFilter+(category?` AND ${categorySQL('a')}=?`:'')+` AND NOT EXISTS(SELECT 1 FROM requests q WHERE q.pair_key=CASE WHEN a.id<b.id THEN a.id||':'||b.id ELSE b.id||':'||a.id END AND q.status IN ('pending','accepted','declined') AND q.expires>?) GROUP BY a.id,b.id ORDER BY mutual DESC,CASE WHEN mutual=1 THEN MIN(wi.priority) ELSE MAX(wi.priority) END DESC,a.id,b.id LIMIT ? OFFSET ?`,user.id,t,t,...(eventId?[eventId,eventId]:[]),...(category?[category]:[]),t,limit+1,offset);};
- const pages=split?await Promise.all([query('mutual'),query('oneway')]):[await query(scope)];
+ const pages=[await query(scope)];
  const results=pages.flatMap(rs=>rs.slice(0,limit)).map(r=>({r,m:candidate(r,available,t,eventId)})).filter(x=>x.m);
  return json({matches:await addSuggestions(db,user,results,available,t,category),more:pages.some(rs=>rs.length>limit),next:offset+limit});
 }
